@@ -1,0 +1,299 @@
+name: NakedCore Formal Verification & Bare-Metal CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ALIRE_VERSION: "2.1.1"
+  GNAT_NATIVE_VERSION: "14.2.1"
+  GNAT_X86_ELF_VERSION: "16.1.0"
+  GNAT_AARCH64_ELF_VERSION: "16.1.0"
+  GNATPROVE_VERSION: "14.1.1"
+  TLA_TOOLS_VERSION: "v1.8.0"
+
+jobs:
+  license-and-static-checks:
+    name: "1. Dependency, Licence & TCB Boundary Audit"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Licence & TCB Language Boundary Check
+        run: python3 tools/check_licenses.py
+
+  host-unit-property-fuzz-tests:
+    name: "2. Native Unit, Property, Fuzz & Fault-Injection Tests"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Alire Native Toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/alr
+            ~/.local/share/alire
+          key: nakedcore-native-v1
+      - name: Install Alire, GNAT Native 14.2.1 & GPRbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip curl ca-certificates python3
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          if [[ ! -x "$HOME/.local/bin/alr" ]]; then
+            curl -fsSL -o /tmp/alr.zip \
+              "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+            unzip -q -o /tmp/alr.zip -d /tmp/alr-unpack
+            cp /tmp/alr-unpack/bin/alr "$HOME/.local/bin/alr"
+            chmod +x "$HOME/.local/bin/alr"
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_native*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" gprbuild
+          fi
+      - name: Compile (Static Validity Checks) & Execute Host Suites
+        run: make test
+
+  spark-formal-verification:
+    name: "3. GNATprove Flow Analysis & Formal Proofs (Zero Unproved)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Alire GNATprove & Why3 Sessions
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/alr
+            ~/.local/share/alire
+            ~/.alire
+            verification/spark/obj/gnatprove
+          key: nakedcore-spark-v1-${{ hashFiles('verification/spark/*.gpr', 'src/**/*.ad*') }}
+          restore-keys: |
+            nakedcore-spark-v1-
+      - name: Install GNAT Native & GNATprove 14.1.1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip curl ca-certificates
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$HOME/.alire/bin:$PATH"
+          if [[ ! -x "$HOME/.local/bin/alr" ]]; then
+            curl -fsSL -o /tmp/alr.zip \
+              "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+            unzip -q -o /tmp/alr.zip -d /tmp/alr-unpack
+            cp /tmp/alr-unpack/bin/alr "$HOME/.local/bin/alr"
+            chmod +x "$HOME/.local/bin/alr"
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_native*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" gprbuild
+          fi
+          if [[ ! -x "$HOME/.alire/bin/gnatprove" ]]; then
+            alr -n install --prefix="$HOME/.alire" "gnatprove=${GNATPROVE_VERSION}"
+          fi
+      - name: Run GNATprove Flow Analysis
+        run: make flow
+      - name: Run GNATprove Formal Proofs (Z3 + cvc5 + Alt-Ergo)
+        run: make prove
+      - name: Upload Verification Summary Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gnatprove-verification-report
+          path: verification/spark/obj/gnatprove/gnatprove.out
+
+  tla-model-checking:
+    name: "4. TLA+ Concurrency & DMA Model Checking (TLC)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache TLA+ Tools v1.8.0
+        uses: actions/cache@v4
+        with:
+          path: ~/tla-cache
+          key: nakedcore-tla-${{ env.TLA_TOOLS_VERSION }}
+      - name: Download Pinned TLA+ TLC & Verify All 4 Concurrency Models
+        run: |
+          mkdir -p "$HOME/tla-cache"
+          if [[ ! -f "$HOME/tla-cache/tla2tools.jar" ]]; then
+            curl -fsSL -o "$HOME/tla-cache/tla2tools.jar" \
+              "https://github.com/tlaplus/tlaplus/releases/download/${TLA_TOOLS_VERSION}/tla2tools.jar"
+          fi
+          make model-check TLA_JAR="$HOME/tla-cache/tla2tools.jar"
+
+  baremetal-qemu-and-reproducibility:
+    name: "5. Bare-Metal Build, W^X ELF Audit, Modularity, Reproducibility & Interop"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU TCG x86-64, OVMF, GRUB2 & curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 \
+            ovmf \
+            grub-common \
+            grub-pc-bin \
+            grub-efi-amd64-bin \
+            xorriso \
+            mtools \
+            curl \
+            unzip \
+            ca-certificates \
+            python3
+      - name: Cache Alire Cross & Native Toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/alr
+            ~/.local/share/alire
+          key: nakedcore-x86-elf-v1
+      - name: Install Freestanding GNAT x86_64-elf 16.1.0 & GPRbuild
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          if [[ ! -x "$HOME/.local/bin/alr" ]]; then
+            curl -fsSL -o /tmp/alr.zip \
+              "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+            unzip -q -o /tmp/alr.zip -d /tmp/alr-unpack
+            cp /tmp/alr-unpack/bin/alr "$HOME/.local/bin/alr"
+            chmod +x "$HOME/.local/bin/alr"
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_native*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" gprbuild
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_x86_64_elf*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_x86_64_elf=${GNAT_X86_ELF_VERSION}"
+          fi
+      - name: Build All Bare-Metal Images & Bootable ISOs
+        run: |
+          make build
+          make image
+      - name: Verify Linker Maps, Symbol Elimination & Bit-for-Bit Reproducibility
+        run: |
+          make verify-modularity
+          make verify-reproducible
+      - name: Run Unmocked QEMU Boot, SMP (1/2/4/8 CPUs), VirtIO UDP/TCP & curl HTTP Suite
+        run: python3 tests/integration/test_qemu_suite.py
+      - name: Upload Diagnostics & Images on Completion/Failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baremetal-qemu-results-and-images
+          path: |
+            build/qemu_test_results.json
+            build/examples/*/*.elf
+            build/examples/*/*.map
+
+  baremetal-aarch64-qemu-and-reproducibility:
+    name: "6. Phase 2 Bare-Metal ARM64 (W^X ELF Audit, PSCI SMP, VirtIO-MMIO v1/v2 & curl)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU AArch64 (`virt` machine) & curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm \
+            curl \
+            unzip \
+            ca-certificates \
+            python3
+      - name: Cache Alire AArch64 Bare-Metal Toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/alr
+            ~/.local/share/alire
+          key: nakedcore-aarch64-elf-v1
+      - name: Install Freestanding GNAT aarch64-elf 16.1.0 & GPRbuild
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          if [[ ! -x "$HOME/.local/bin/alr" ]]; then
+            curl -fsSL -o /tmp/alr.zip \
+              "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+            unzip -q -o /tmp/alr.zip -d /tmp/alr-unpack
+            cp /tmp/alr-unpack/bin/alr "$HOME/.local/bin/alr"
+            chmod +x "$HOME/.local/bin/alr"
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_aarch64_elf*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_aarch64_elf=${GNAT_AARCH64_ELF_VERSION}"
+          fi
+          if ! find "$HOME/.local/share/alire/toolchains" -maxdepth 1 -name "gnat_native*" 2>/dev/null | grep -q .; then
+            alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" gprbuild
+          else
+            alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" gprbuild
+          fi
+      - name: Build All ARM64 Bare-Metal ELF64 & Bootable Image Binaries
+        run: make build-aarch64
+      - name: Verify ARM64 Linker Maps, Symbol Elimination & Reproducibility
+        run: |
+          python3 tests/integration/verify_modularity.py --repro
+      - name: Run Unmocked QEMU AArch64 virt Suite (PSCI 1..8 CPUs, GIC SGIs, VirtIO-MMIO v1/v2, UDP, TCP & curl)
+        run: python3 tests/integration/test_qemu_suite.py --arch aarch64
+      - name: Upload ARM64 Bare-Metal Images & Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baremetal-aarch64-images
+          path: |
+            build/qemu_test_results.json
+            build/aarch64/examples/*/*.elf
+            build/aarch64/examples/*/*.img
+            build/aarch64/examples/*/*.map
+
+  qemu-extended-matrix:
+    name: "6. Extended QEMU Matrix (${{ matrix.profile }}, ${{ matrix.smp }} CPU, ${{ matrix.mem }}M)"
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, verified_release, performance]
+        smp: [1, 2, 4, 8]
+        mem: [128, 512, 2048]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU & Toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 unzip curl ca-certificates python3
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          curl -fsSL -o /tmp/alr.zip \
+            "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+          unzip -q -o /tmp/alr.zip -d /tmp/alr-unpack
+          cp /tmp/alr-unpack/bin/alr "$HOME/.local/bin/alr"
+          chmod +x "$HOME/.local/bin/alr"
+          alr -n toolchain --select "gnat_native=${GNAT_NATIVE_VERSION}" "gnat_x86_64_elf=${GNAT_X86_ELF_VERSION}" gprbuild
+      - name: Build & Boot Multicore Image Across Matrix Cell
+        run: |
+          ./tools/build_rts.sh
+          ./tools/build_image.sh examples/multicore/multicore.gpr no \
+            -XNAKEDCORE_PROFILE=${{ matrix.profile }} \
+            -XNC_MOD_MULTICORE=true \
+            -XNC_MOD_SCHEDULING=true
+          set +e
+          OUT=$(timeout 30s qemu-system-x86_64 -machine pc -cpu qemu64 \
+            -smp ${{ matrix.smp }} -m ${{ matrix.mem }}M \
+            -kernel build/examples/multicore/multicore.elf \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+            -display none -serial stdio -monitor none -no-reboot)
+          RC=$?
+          set -e
+          echo "$OUT"
+          test "$RC" -eq 1
+          echo "$OUT" | grep -q "Online CPUs: ${{ matrix.smp }}"
+          echo "$OUT" | grep -q "NAKEDCORE_MULTICORE_OK"

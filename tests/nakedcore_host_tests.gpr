@@ -1,0 +1,47 @@
+project NakedCore_Host_Tests is
+
+   for Source_Dirs use
+     ("../src/core",
+      "../profiles/verified_release",
+      "../src/drivers/serial",
+      "../src/drivers/virtio",
+      "../src/memory",
+      "../src/synchronization",
+      "../src/scheduling",
+      "../src/networking",
+      "../src/networking/ethernet",
+      "../src/networking/arp",
+      "../src/networking/ipv4",
+      "../src/networking/udp",
+      "../src/networking/tcp",
+      "../src/storage",
+      "../src/security",
+      "../src/tenancy",
+      "../src/observability",
+      "unit",
+      "property",
+      "fuzz",
+      "fault_injection");
+
+   --  Exclude bare-metal hardware driver units in host mode
+   for Excluded_Source_Files use
+     ("nakedcore-drivers-serial.ads",
+      "nakedcore-drivers-serial.adb",
+      "nakedcore-drivers-virtio-net.ads",
+      "nakedcore-drivers-virtio-net.adb");
+
+   for Object_Dir use "../build/host_tests/obj";
+   for Exec_Dir use "../build/host_tests/bin";
+
+   for Main use
+     ("test_unit_suite.adb",
+      "test_property_suite.adb",
+      "test_fuzz_parsers.adb",
+      "test_fault_injection.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnatwa", "-gnatwJ", "-gnato", "-O2");
+   end Compiler;
+
+end NakedCore_Host_Tests;

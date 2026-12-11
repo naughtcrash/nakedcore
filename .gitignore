@@ -1,0 +1,24 @@
+# Build & object outputs
+build/
+obj/
+*/obj/
+*/bin/
+*/*/obj/
+*/*/bin/
+runtime/adalib/*.o
+runtime/adalib/*.ali
+runtime/adalib/libgnat.a
+runtime_aarch64/adalib/*.o
+runtime_aarch64/adalib/*.ali
+runtime_aarch64/adalib/libgnat.a
+*.img
+verification/spark/obj/
+verification/tla/states/
+*.iso
+*.elf
+*.map
+
+# OS / editor metadata
+.DS_Store
+__pycache__/
+*.pyc

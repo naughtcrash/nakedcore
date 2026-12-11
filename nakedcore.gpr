@@ -1,0 +1,181 @@
+project NakedCore is
+
+   type Arch_Kind is ("x86_64", "aarch64");
+
+   type Profile_Kind is
+     ("minimal",
+      "networked",
+      "storage",
+      "multicore",
+      "multitenant",
+      "debug",
+      "verified_release",
+      "performance");
+
+   type Target_Mode_Kind is ("baremetal", "host");
+   type Bool_Flag is ("true", "false");
+
+   Arch        : Arch_Kind        := external ("NAKEDCORE_ARCH", "x86_64");
+   Profile     : Profile_Kind     := external ("NAKEDCORE_PROFILE", "minimal");
+   Target_Mode : Target_Mode_Kind := external ("NAKEDCORE_TARGET", "baremetal");
+
+   Mod_Memory        : Bool_Flag := external ("NC_MOD_MEMORY", "false");
+   Mod_Multicore     : Bool_Flag := external ("NC_MOD_MULTICORE", "false");
+   Mod_Scheduling    : Bool_Flag := external ("NC_MOD_SCHEDULING", "false");
+   Mod_Networking    : Bool_Flag := external ("NC_MOD_NETWORKING", "false");
+   Mod_Storage       : Bool_Flag := external ("NC_MOD_STORAGE", "false");
+   Mod_Tenancy       : Bool_Flag := external ("NC_MOD_TENANCY", "false");
+   Mod_Observability : Bool_Flag := external ("NC_MOD_OBSERVABILITY", "false");
+
+   Build_Prefix := "build";
+   case Arch is
+      when "x86_64"  => Build_Prefix := "build";
+      when "aarch64" => Build_Prefix := "build/aarch64";
+   end case;
+
+   Linker_Script := Project'Project_Dir & "linker/" & Arch & ".ld";
+
+   Base_Dirs :=
+     ("src/core",
+      "profiles/" & Profile);
+
+   Arch_Dirs := ();
+   case Target_Mode is
+      when "baremetal" =>
+         for Languages use ("Ada", "Asm_Cpp");
+         Arch_Dirs :=
+           ("src/arch",
+            "src/arch/" & Arch,
+            "src/drivers/serial",
+            "src/drivers/serial/" & Arch,
+            "src/boot");
+      when "host" =>
+         for Languages use ("Ada");
+         Arch_Dirs := ();
+   end case;
+
+   Memory_Dirs := ();
+   case Mod_Memory is
+      when "true"  => Memory_Dirs := ("src/memory");
+      when "false" => Memory_Dirs := ();
+   end case;
+
+   Multicore_Dirs := ();
+   case Mod_Multicore is
+      when "true"  => Multicore_Dirs := ("src/synchronization", "src/cpu");
+      when "false" => Multicore_Dirs := ();
+   end case;
+
+   Sched_Dirs := ();
+   case Mod_Scheduling is
+      when "true"  => Sched_Dirs := ("src/scheduling");
+      when "false" => Sched_Dirs := ();
+   end case;
+
+   Net_Dirs := ();
+   case Mod_Networking is
+      when "true" =>
+         case Target_Mode is
+            when "baremetal" =>
+               case Arch is
+                  when "x86_64" =>
+                     Net_Dirs :=
+                       ("src/drivers/pci",
+                        "src/drivers/virtio",
+                        "src/drivers/virtio/x86_64",
+                        "src/networking",
+                        "src/networking/ethernet",
+                        "src/networking/arp",
+                        "src/networking/ipv4",
+                        "src/networking/udp",
+                        "src/networking/tcp");
+                  when "aarch64" =>
+                     Net_Dirs :=
+                       ("src/drivers/virtio",
+                        "src/drivers/virtio/aarch64",
+                        "src/networking",
+                        "src/networking/ethernet",
+                        "src/networking/arp",
+                        "src/networking/ipv4",
+                        "src/networking/udp",
+                        "src/networking/tcp");
+               end case;
+            when "host" =>
+               Net_Dirs :=
+                 ("src/drivers/virtio",
+                  "src/networking",
+                  "src/networking/ethernet",
+                  "src/networking/arp",
+                  "src/networking/ipv4",
+                  "src/networking/udp",
+                  "src/networking/tcp");
+         end case;
+      when "false" =>
+         Net_Dirs := ();
+   end case;
+
+   Storage_Dirs := ();
+   case Mod_Storage is
+      when "true"  => Storage_Dirs := ("src/storage");
+      when "false" => Storage_Dirs := ();
+   end case;
+
+   Tenancy_Dirs := ();
+   case Mod_Tenancy is
+      when "true"  => Tenancy_Dirs := ("src/security", "src/tenancy");
+      when "false" => Tenancy_Dirs := ();
+   end case;
+
+   Obs_Dirs := ();
+   case Mod_Observability is
+      when "true"  => Obs_Dirs := ("src/observability");
+      when "false" => Obs_Dirs := ();
+   end case;
+
+   for Source_Dirs use
+     Base_Dirs
+     & Arch_Dirs
+     & Memory_Dirs
+     & Multicore_Dirs
+     & Sched_Dirs
+     & Net_Dirs
+     & Storage_Dirs
+     & Tenancy_Dirs
+     & Obs_Dirs;
+
+   for Object_Dir use Build_Prefix & "/obj_" & Target_Mode & "_" & Profile;
+
+   package Naming is
+      for Body_Suffix ("Asm_Cpp") use ".S";
+   end Naming;
+
+   Opt_Switches := ("-O2");
+   case Profile is
+      when "debug" =>
+         Opt_Switches := ("-O1", "-g", "-gnata");
+      when "performance" =>
+         Opt_Switches := ("-O3");
+      when others =>
+         Opt_Switches := ("-O2");
+   end case;
+
+   Asm_Arch_Switches := ();
+   case Arch is
+      when "x86_64"  => Asm_Arch_Switches := ("-mno-red-zone");
+      when "aarch64" => Asm_Arch_Switches := ();
+   end case;
+
+   package Compiler is
+      case Target_Mode is
+         when "baremetal" =>
+            for Default_Switches ("Ada") use
+              ("-gnat2022", "-gnatwa", "-gnatw.X", "-gnatwJ", "-gnato") & Opt_Switches;
+            for Default_Switches ("Asm_Cpp") use
+              ("-O2", "-fno-pic", "-fno-pie") & Asm_Arch_Switches;
+         when "host" =>
+            for Default_Switches ("Ada") use
+              ("-gnat2022", "-gnatwa", "-gnatwJ", "-gnato", "-gnata") & Opt_Switches;
+      end case;
+   end Compiler;
+
+end NakedCore;

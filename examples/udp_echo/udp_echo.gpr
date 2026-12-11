@@ -1,0 +1,38 @@
+with "../../nakedcore.gpr";
+
+project UDP_Echo is
+
+   Out_Dir := "../../" & NakedCore.Build_Prefix & "/examples/udp_echo";
+
+   for Languages use ("Ada");
+   for Source_Dirs use (".");
+   for Object_Dir use Out_Dir & "/obj";
+   for Exec_Dir use Out_Dir;
+   for Main use ("udp_echo_main.adb");
+
+   package Builder is
+      for Executable ("udp_echo_main.adb") use "udp_echo.elf";
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        NakedCore.Compiler'Default_Switches ("Ada");
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-minimal");
+   end Binder;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-nostdlib",
+         "-no-pie",
+         "-Wl,-u,_start",
+         "-T", NakedCore.Linker_Script,
+         "-Wl,--gc-sections",
+         "-Wl,--build-id=none",
+         "-Wl,-Map=" & Project'Project_Dir & Out_Dir & "/udp_echo.map");
+      for Trailing_Switches ("Ada") use ("-lgcc");
+   end Linker;
+
+end UDP_Echo;
