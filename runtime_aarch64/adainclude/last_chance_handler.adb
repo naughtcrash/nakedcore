@@ -57,11 +57,21 @@ package body Last_Chance_Handler is
       end if;
       Put_Str (" - HALTING CPU." & ASCII.CR & ASCII.LF);
 
-      --  Attempt PSCI SYSTEM_OFF (0x84000008) via HVC, then WFI halt loop
+      --  Invoke PSCI SYSTEM_OFF (0x84000008):
+      --    - At EL2 (NakedHyper Type-1 Hypervisor): PSCI conduit is SMC #0
+      --    - At EL1 (NakedCore guest/unikernel):    PSCI conduit is HVC #0
       Asm ("movz x0, #0x0008" & ASCII.LF &
            "movk x0, #0x8400, lsl #16" & ASCII.LF &
-           "hvc #0",
-           Clobber  => "x0",
+           "mrs  x1, CurrentEL" & ASCII.LF &
+           "lsr  x1, x1, #2" & ASCII.LF &
+           "and  x1, x1, #3" & ASCII.LF &
+           "cmp  x1, #2" & ASCII.LF &
+           "b.ne 1f" & ASCII.LF &
+           "smc  #0" & ASCII.LF &
+           "b    2f" & ASCII.LF &
+           "1: hvc #0" & ASCII.LF &
+           "2:",
+           Clobber  => "x0,x1",
            Volatile => True);
 
       loop
